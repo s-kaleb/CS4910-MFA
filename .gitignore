@@ -1,0 +1,66 @@
+# ==============================
+# Virtual environments
+# ==============================
+venv/
+.venv/
+mfa_venv/
+env/
+ENV/
+
+# ==============================
+# Python cache / compiled files
+# ==============================
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ==============================
+# Django
+# ==============================
+db.sqlite3
+db.sqlite3-journal
+media/
+staticfiles/
+
+# ==============================
+# Environment variables / secrets
+# ==============================
+.env
+.env.*
+!.env.example
+
+# ==============================
+# Testing / coverage
+# ==============================
+.coverage
+htmlcov/
+.pytest_cache/
+.tox/
+
+# ==============================
+# IDE / editor files
+# ==============================
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ==============================
+# Logs
+# ==============================
+*.log
+
+# ==============================
+# Build / distribution
+# ==============================
+build/
+dist/
+*.egg-info/
+pip-wheel-metadata/
+
+# ==============================
+# Jupyter
+# ==============================
+.ipynb_checkpoints/
