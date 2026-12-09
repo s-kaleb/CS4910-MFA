@@ -1,0 +1,8 @@
+<!-- Landing Page -->
+{% extends "base.html" %}
+{% block title %}Welcome{% endblock %}
+{% block content %}
+  <h1>Welcome to Passwordless CS4910</h1>
+  <a href="{% url 'login' %}"><button type="button">Log in</button></a>
+  <a href="{% url 'signup' %}"><button type="button">Sign up</button></a>
+{% endblock %}
