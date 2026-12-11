@@ -8,7 +8,25 @@
   <form method="post">
     {% csrf_token %}
     {{ form.as_p }}
-    <button type="submit">Verify</button>
+
+    {% if has_authenticator %}
+      <p>
+        <label for="authenticator_code">
+          Enter Google Authenticator Code:
+        </label>
+        <input
+          type="text"
+          name="authenticator_code"
+          id="authenticator_code"
+          maxlength="6"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          required
+        >
+      </p>
+    {% endif %}
+  
+    <button type="submit">Log In</button>
   </form>
   <p><a href="{% url 'landing' %}">Start over</a></p>
 {% endblock %}

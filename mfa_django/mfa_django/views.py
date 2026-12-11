@@ -77,7 +77,7 @@ def start_verification(request, email, user=None, purpose='signup'):
             'Your verification code',
             f'Your verification code is {code}. It expires in 10 minutes.\n'
             "If you didn't request it, you can ignore this email.",
-            None,  # DEFAULT_FROM_EMAIL
+            settings.GMAIL_USER,
             [user.email],
         )
     request.session['pending'] = pending  # a new code replaces any older one
@@ -245,28 +245,94 @@ def verify(request):
 
     # get the form data from the request
     form = CodeForm(request.POST or None)
+
+    # Find the user associated with the email verification request.
+    users = User.objects.filter(email__iexact=pending['email'])
+
+    if pending.get('purpose') != 'signup':
+        users = users.filter(is_active=True)
+
+    user = users.order_by('pk').first()
+
+    # Check whether the user has Google Authenticator enabled.
+    has_authenticator = (
+        user is not None
+        and TOTPDevice.objects.filter(
+            user=user,
+            confirmed=True
+        ).exists()
+    )
+
     # if the request was a POST request and the form contains valid data, then we can process the form and verify the code
     if request.method == 'POST' and form.is_valid():
         # if code is valid
         if code_is_correct(request, pending, form.cleaned_data['code']):
+
             #find the account to activate
-            users = User.objects.filter(email__iexact=pending['email'])
+            #users = User.objects.filter(email__iexact=pending['email'])
+
             # if the purpose of the code is not to sign up then filter the users so only active accounts can bee logged into
-            if pending.get('purpose') != 'signup':
-                users = users.filter(is_active=True)  # logging in never activates anyone
-            user = users.order_by('pk').first()
+            #if pending.get('purpose') != 'signup':
+                #users = users.filter(is_active=True)  # logging in never activates anyone
+            #user = users.order_by('pk').first()
+
             # if the user is found, activate their account and log them in
             if user is not None:
                 if not user.is_active:  # sign-up verification activates the account
                     user.is_active = True
                     user.save(update_fields=['is_active'])
-                del request.session['pending']  # single use
-                login(request, user, backend=BACKEND)  # also rotates the session key
+
+                # Check whether the user has Google Authenticator enabled.
+                has_authenticator = TOTPDevice.objects.filter(
+                    user=user,
+                    confirmed=True
+                ).exists()
+
+                # New accounts go to authenticator setup.
+                if pending.get('purpose') == 'signup':
+                    del request.session['pending']
+                    login(request, user, backend=BACKEND)
+                    return redirect('setup_authenticator')
+
+                # Verify Google Authenticator if it is enabled.
+                if has_authenticator:
+                    auth_code = request.POST.get('authenticator_code', '').strip()
+
+                    device = TOTPDevice.objects.filter(
+                        user=user,
+                        confirmed=True
+                    ).first()
+
+                    if (
+                        not auth_code.isdigit()
+                        or len(auth_code) != 6
+                        or device is None
+                        or not device.verify_token(int(auth_code))
+                    ):
+                        form.add_error(None, 'Invalid Google Authenticator code.')
+                        return render(
+                            request,
+                            'verify.html',
+                            {'form': form, 'has_authenticator': has_authenticator}
+                        )
+                del request.session['pending']
+                login(request, user, backend=BACKEND)
                 return redirect('home')
+
         #if code is not valid, add an error to the form and render again
         form.add_error(None, 'Invalid or expired code.')
-    #if the request was a GET request or the form is not valid, then we just render the verify page with the form
-    return render(request, 'verify.html', {'form': form})
+        request.session['pending'] = pending
+
+    # If the request was a GET request or the form is invalid,
+    # render the verification page.
+    return render(
+        request,
+        'verify.html',
+        {
+            'form': form,
+            'has_authenticator': has_authenticator
+        }
+    )
 
 #login view for existing users
 def login_view(request):
