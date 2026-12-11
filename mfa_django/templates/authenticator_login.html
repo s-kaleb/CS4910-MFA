@@ -1,0 +1,24 @@
+
+{% extends "base.html" %}
+
+{% block title %}Google Authenticator Login{% endblock %}
+
+{% block content %}
+    <h1>Login with Google Authenticator</h1>
+
+    <p>Enter your email address and the six-digit code from Google Authenticator.</p>
+
+    {% if form.non_field_errors %}
+        <p>{{ form.non_field_errors }}</p>
+    {% endif %}
+
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit">Log In</button>
+    </form>
+
+    <p>
+        <a href="{% url 'login' %}">Use email verification instead</a>
+    </p>
+{% endblock %}
