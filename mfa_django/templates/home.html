@@ -8,4 +8,17 @@
     {% csrf_token %}
     <button type="submit">Log out</button>
   </form>
+  
+  <h2>Google Authenticator</h2>
+  {% if has_authenticator %}
+    <p>Google Authenticator is enabled on your account.</p>
+  {% else %}
+    <p>Google Authenticator is not set up yet.</p>
+    <p>
+        <a href="{% url 'setup_authenticator' %}">
+            Set Up Google Authenticator
+        </a>
+    </p>
+{% endif %}
+
 {% endblock %}

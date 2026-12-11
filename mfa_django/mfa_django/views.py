@@ -8,10 +8,15 @@ from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_POST
+from django_otp.plugins.otp_totp.models import TOTPDevice
+
+import base64
 import hashlib
 import hmac
+import qrcode
 import secrets
 import time
+from io import BytesIO
 
 User = get_user_model()
 
@@ -72,7 +77,7 @@ def start_verification(request, email, user=None, purpose='signup'):
             'Your verification code',
             f'Your verification code is {code}. It expires in 10 minutes.\n'
             "If you didn't request it, you can ignore this email.",
-            None,  # DEFAULT_FROM_EMAIL
+            settings.GMAIL_USER,
             [user.email],
         )
     request.session['pending'] = pending  # a new code replaces any older one
@@ -130,6 +135,24 @@ class LoginForm(forms.Form):
     def clean_email(self):
         return self.cleaned_data['email'].strip().lower()
 
+# Validates the email address and six-digit Google Authenticator code.
+class AuthenticatorLoginForm(forms.Form):
+    email = forms.EmailField(label='Enter Email', max_length=254)
+    code = forms.RegexField(
+        label='Enter Google Authenticator Code',
+        regex=r'^\d{6}$',
+        error_messages={'invalid': 'Enter a 6-digit code.'},
+        widget=forms.TextInput(
+            attrs={
+                'inputmode': 'numeric',
+                'autocomplete': 'one-time-code',
+                'maxlength': 6
+            }
+        )
+    )
+
+    def clean_email(self):
+        return self.cleaned_data['email'].strip().lower()
 
 ##############################
 # Views
@@ -147,7 +170,17 @@ def landing(request):
 # have to be logged in to access this page
 @login_required
 def home(request):
-    return render(request, 'home.html')
+    # Check whether the user has a confirmed Google Authenticator device.
+    has_authenticator = TOTPDevice.objects.filter(
+        user=request.user,
+        confirmed=True
+    ).exists()
+
+    return render(
+        request,
+        'home.html',
+        {'has_authenticator': has_authenticator}
+    )
 
 # signup view for new users
 def signup(request):
@@ -212,28 +245,94 @@ def verify(request):
 
     # get the form data from the request
     form = CodeForm(request.POST or None)
+
+    # Find the user associated with the email verification request.
+    users = User.objects.filter(email__iexact=pending['email'])
+
+    if pending.get('purpose') != 'signup':
+        users = users.filter(is_active=True)
+
+    user = users.order_by('pk').first()
+
+    # Check whether the user has Google Authenticator enabled.
+    has_authenticator = (
+        user is not None
+        and TOTPDevice.objects.filter(
+            user=user,
+            confirmed=True
+        ).exists()
+    )
+
     # if the request was a POST request and the form contains valid data, then we can process the form and verify the code
     if request.method == 'POST' and form.is_valid():
         # if code is valid
         if code_is_correct(request, pending, form.cleaned_data['code']):
+
             #find the account to activate
-            users = User.objects.filter(email__iexact=pending['email'])
+            #users = User.objects.filter(email__iexact=pending['email'])
+
             # if the purpose of the code is not to sign up then filter the users so only active accounts can bee logged into
-            if pending.get('purpose') != 'signup':
-                users = users.filter(is_active=True)  # logging in never activates anyone
-            user = users.order_by('pk').first()
+            #if pending.get('purpose') != 'signup':
+                #users = users.filter(is_active=True)  # logging in never activates anyone
+            #user = users.order_by('pk').first()
+
             # if the user is found, activate their account and log them in
             if user is not None:
                 if not user.is_active:  # sign-up verification activates the account
                     user.is_active = True
                     user.save(update_fields=['is_active'])
-                del request.session['pending']  # single use
-                login(request, user, backend=BACKEND)  # also rotates the session key
+
+                # Check whether the user has Google Authenticator enabled.
+                has_authenticator = TOTPDevice.objects.filter(
+                    user=user,
+                    confirmed=True
+                ).exists()
+
+                # New accounts go to authenticator setup.
+                if pending.get('purpose') == 'signup':
+                    del request.session['pending']
+                    login(request, user, backend=BACKEND)
+                    return redirect('setup_authenticator')
+
+                # Verify Google Authenticator if it is enabled.
+                if has_authenticator:
+                    auth_code = request.POST.get('authenticator_code', '').strip()
+
+                    device = TOTPDevice.objects.filter(
+                        user=user,
+                        confirmed=True
+                    ).first()
+
+                    if (
+                        not auth_code.isdigit()
+                        or len(auth_code) != 6
+                        or device is None
+                        or not device.verify_token(int(auth_code))
+                    ):
+                        form.add_error(None, 'Invalid Google Authenticator code.')
+                        return render(
+                            request,
+                            'verify.html',
+                            {'form': form, 'has_authenticator': has_authenticator}
+                        )
+                del request.session['pending']
+                login(request, user, backend=BACKEND)
                 return redirect('home')
+
         #if code is not valid, add an error to the form and render again
         form.add_error(None, 'Invalid or expired code.')
-    #if the request was a GET request or the form is not valid, then we just render the verify page with the form
-    return render(request, 'verify.html', {'form': form})
+        request.session['pending'] = pending
+
+    # If the request was a GET request or the form is invalid,
+    # render the verification page.
+    return render(
+        request,
+        'verify.html',
+        {
+            'form': form,
+            'has_authenticator': has_authenticator
+        }
+    )
 
 #login view for existing users
 def login_view(request):
@@ -261,6 +360,131 @@ def login_view(request):
             form.add_error('email', 'No active account found with that email.')
     #if the request was a GET request or the form is not valid, then we just render the login page with the form
     return render(request, 'login.html', {'form': form})
+
+# Logs in users who provide a valid Google Authenticator code.
+def authenticator_login(request):
+    if request.user.is_authenticated:
+        return redirect('home')
+
+    form = AuthenticatorLoginForm(request.POST or None)
+
+    if request.method == 'POST' and form.is_valid():
+        email = form.cleaned_data['email']
+        code = int(form.cleaned_data['code'])
+
+        user = User.objects.filter(
+            email__iexact=email,
+            is_active=True
+        ).order_by('pk').first()
+
+        if user:
+            devices = TOTPDevice.objects.filter(
+                user=user,
+                confirmed=True
+            )
+
+            for device in devices:
+                if device.verify_token(code):
+                    login(request, user, backend=BACKEND)
+                    return redirect('home')
+
+        form.add_error(None, 'Invalid email or authenticator code.')
+
+    return render(
+        request,
+        'authenticator_login.html',
+        {'form': form}
+    )
+
+# Allows logged-in users to set up Google Authenticator by creating a TOTP device,
+# generating a QR code, and saving the device information for verification.
+@login_required
+def setup_authenticator(request):
+    # Check whether the user already has a confirmed authenticator.
+    existing_device = TOTPDevice.objects.filter(
+        user=request.user,
+        confirmed=True
+    ).first()
+
+    if existing_device:
+        return redirect('home')
+
+    # Reuse an unfinished setup instead of creating a new device each time.
+    device = TOTPDevice.objects.filter(
+        user=request.user,
+        confirmed=False
+    ).first()
+
+    if device is None:
+        device = TOTPDevice.objects.create(
+            user=request.user,
+            name='Google Authenticator',
+            confirmed=False
+        )
+
+    # Remember which device is being enrolled.
+    request.session['totp_setup_device_id'] = device.pk
+
+    # Generate the QR code.
+    qr = qrcode.make(device.config_url)
+    buffer = BytesIO()
+    qr.save(buffer, format='PNG')
+
+    qr_code = base64.b64encode(buffer.getvalue()).decode('utf-8')
+
+    return render(
+        request,
+        'authenticator_setup.html',
+        {'qr_code': qr_code}
+    )
+
+# Confirms the user's Google Authenticator setup by verifying a six-digit TOTP code.
+@login_required
+@require_POST
+def confirm_authenticator(request):
+    device_id = request.session.get('totp_setup_device_id')
+
+    if not device_id:
+        return redirect('setup_authenticator')
+
+    # Only retrieve an unconfirmed device belonging to the logged-in user.
+    device = TOTPDevice.objects.filter(
+        pk=device_id,
+        user=request.user,
+        confirmed=False
+    ).first()
+
+    if device is None:
+        request.session.pop('totp_setup_device_id', None)
+        return redirect('setup_authenticator')
+
+    form = CodeForm(request.POST)
+
+    if form.is_valid():
+        code = int(form.cleaned_data['code'])
+
+        if device.verify_token(code):
+            device.confirmed = True
+            device.save(update_fields=['confirmed'])
+
+            request.session.pop('totp_setup_device_id', None)
+
+            return redirect('home')
+
+    # If the code is invalid, display the setup page again.
+    qr = qrcode.make(device.config_url)
+    buffer = BytesIO()
+    qr.save(buffer, format='PNG')
+    qr_code = base64.b64encode(buffer.getvalue()).decode('utf-8')
+
+    return render(
+        request,
+        'authenticator_setup.html',
+        {
+            'qr_code': qr_code,
+            'error': 'Invalid code. Please try again.'
+        }
+    )
 
 @require_POST
 def logout_view(request):

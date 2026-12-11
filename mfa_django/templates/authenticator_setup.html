@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Set Up Google Authenticator{% endblock %}
+
+{% block content %}
+    <h1>Set Up Google Authenticator</h1>
+
+    <p>Open Google Authenticator on your phone and scan the QR code below.</p>
+
+    <img
+        src="data:image/png;base64,{{ qr_code }}"
+        alt="Google Authenticator QR Code"
+    >
+
+    <p>After scanning the QR code, enter the six-digit code from your app to confirm setup.</p>
+
+    {% if error %}
+        <p>{{ error }}</p>
+    {% endif %}
+
+    <form method="post" action="{% url 'confirm_authenticator' %}">
+        {% csrf_token %}
+        <label for="code">Authenticator Code:</label>
+        <input
+            type="text"
+            name="code"
+            id="code"
+            maxlength="6"
+            pattern="[0-9]{6}"
+            inputmode="numeric"
+            required
+        >
+        <button type="submit">Confirm Authenticator</button>
+    </form>
+{% endblock %}
